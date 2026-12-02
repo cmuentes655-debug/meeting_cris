@@ -1,7 +1,8 @@
 const fs = require('fs');
 const path = require('path');
 const { getSystemPrompt } = require('./prompts');
-const { sendToRenderer, initializeNewSession, saveConversationTurn } = require('./gemini');
+const { sendToRenderer, initializeNewSession, saveConversationTurn, composeSessionContext } = require('./gemini');
+const { sessionMemory, shortTermContext, buildContext } = require('../context');
 const {
     ensureNativeBinary,
     ensureLlamaModel,
@@ -249,7 +250,13 @@ async function sendToLlama(transcription) {
     }
 
     try {
-        const messages = [{ role: 'system', content: currentSystemPrompt || 'You are a helpful assistant.' }, ...localConversationHistory];
+        const contextBlock = buildContext({
+            sessionMemory: sessionMemory.get().summary,
+            recentEvents: shortTermContext.toText(),
+            currentContext: transcription,
+        });
+        const systemContent = (currentSystemPrompt || 'You are a helpful assistant.') + (contextBlock ? `\n\n${contextBlock}` : '');
+        const messages = [{ role: 'system', content: systemContent }, ...localConversationHistory];
 
         let isFirst = true;
         const fullText = await requestLlama(messages, text => {
@@ -430,7 +437,8 @@ async function initializeLocalSession(model, whisperModel, profile, customPrompt
         closeLocalSession();
         initializationController = new AbortController();
         llamaCacheSnapshot = getDirectoryEntries(path.join(getModelsDirectory(), 'llama'));
-        currentSystemPrompt = getSystemPrompt(profile, customPrompt, false);
+        const knowledge = composeSessionContext(customPrompt);
+        currentSystemPrompt = getSystemPrompt(profile, knowledge.effectivePrompt, false);
         llamaModel = model;
 
         const nativeFiles = await prepareNativeFiles(model, whisperModel, initializationController.signal);
@@ -451,7 +459,7 @@ async function initializeLocalSession(model, whisperModel, profile, customPrompt
         resampleRemainder = Buffer.alloc(0);
         localConversationHistory = [];
 
-        initializeNewSession(profile, customPrompt);
+        initializeNewSession(profile, customPrompt, knowledge.usedPacks);
         isLocalActive = true;
         initializationController = null;
         sendToRenderer('local-ai-download-progress', { active: false });
@@ -563,11 +571,13 @@ async function sendLocalImage(base64Data, prompt) {
 
     try {
         sendToRenderer('update-status', 'Analyzing image...');
-        const messages = [
-            { role: 'system', content: currentSystemPrompt || 'You are a helpful assistant.' },
-            ...localConversationHistory.slice(0, -1),
-            userMessage,
-        ];
+        const contextBlock = buildContext({
+            sessionMemory: sessionMemory.get().summary,
+            recentEvents: shortTermContext.toText(),
+            currentContext: prompt,
+        });
+        const systemContent = (currentSystemPrompt || 'You are a helpful assistant.') + (contextBlock ? `\n\n${contextBlock}` : '');
+        const messages = [{ role: 'system', content: systemContent }, ...localConversationHistory.slice(0, -1), userMessage];
 
         let isFirst = true;
         const fullText = await requestLlama(messages, text => {

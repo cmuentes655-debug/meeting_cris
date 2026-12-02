@@ -5,6 +5,24 @@ It provides an Electron-based real‑time assistant which captures screen and au
 for contextual AI responses. The code is JavaScript and uses Electron Forge for
 packaging.
 
+## Context Engine and session features
+
+Read [`docs/context-engine.md`](docs/context-engine.md) first. It documents the
+custom layer added on top of upstream:
+
+- **Context Engine** (`src/context/`): normalized events, in-memory event store,
+  short-term context, periodic session memory and a token-budgeted context
+  builder, integrated in `src/utils/gemini.js` and `src/utils/localai.js`.
+- **Knowledge Packs**: per-session documents (resume, job description, pricing,
+  case studies) composed into the system prompt. UI in
+  `src/components/views/KnowledgeView.js`; stored in `knowledge-packs.json`.
+- **Session artifacts**: on session close, notes, action items, open questions
+  and a follow-up email draft are generated in the background and saved with the
+  session. UI tab in `src/components/views/HistoryView.js`.
+
+Everything is local JSON, no database, and degrades without breaking the app.
+Run `npm test` after touching `src/context/`.
+
 ## Getting started
 
 Install dependencies and run the development app:
@@ -53,9 +71,11 @@ Follow these guidelines when working on UI code:
 
 ## Tests
 
-No automated tests yet. When a suite is added, run `npm test` before each
-commit. Until then, at minimum ensure `npm install` and `npm start` work after
-merging upstream changes.
+`src/context/` has a `node:test` suite (Context Engine, Knowledge Packs and
+session artifacts). Run `npm test` before each commit. There is no typecheck
+script; verify syntax with `node --check <file>` and module resolution with
+`node -e "require('<file>')"`. When merging upstream changes, also ensure
+`npm install` and `npm start` work.
 
 ## Merging upstream PRs
 

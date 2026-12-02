@@ -78,6 +78,15 @@ const storage = {
         return ipcRenderer.invoke('storage:set-keybinds', keybinds);
     },
 
+    // Knowledge Packs
+    async getKnowledgePacks() {
+        const result = await ipcRenderer.invoke('storage:get-knowledge-packs');
+        return result.success ? result.data : { packs: [] };
+    },
+    async setKnowledgePacks(data) {
+        return ipcRenderer.invoke('storage:set-knowledge-packs', data);
+    },
+
     // Sessions (History)
     async getAllSessions() {
         const result = await ipcRenderer.invoke('storage:get-all-sessions');
@@ -745,6 +754,7 @@ ipcRenderer.on('save-session-context', async (event, data) => {
         await storage.saveSession(data.sessionId, {
             profile: data.profile,
             customPrompt: data.customPrompt,
+            knowledgePackNames: data.knowledgePackNames || [],
         });
         console.log('Session context saved:', data.sessionId, 'profile:', data.profile);
     } catch (error) {
@@ -764,6 +774,20 @@ ipcRenderer.on('save-screen-analysis', async (event, data) => {
     } catch (error) {
         console.error('Error saving screen analysis:', error);
     }
+});
+
+// Listen for session artifact lifecycle events from the main process
+ipcRenderer.on('session-artifacts-generating', (event, data) => {
+    window.dispatchEvent(new CustomEvent('session-artifacts-generating', { detail: data }));
+});
+
+ipcRenderer.on('session-artifacts-ready', (event, data) => {
+    console.log('Session artifacts ready:', data.sessionId);
+    window.dispatchEvent(new CustomEvent('session-artifacts-ready', { detail: data }));
+});
+
+ipcRenderer.on('session-artifacts-failed', (event, data) => {
+    window.dispatchEvent(new CustomEvent('session-artifacts-failed', { detail: data }));
 });
 
 // Listen for emergency erase command from main process

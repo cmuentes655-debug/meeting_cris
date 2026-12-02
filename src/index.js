@@ -188,6 +188,26 @@ function setupStorageIpcHandlers() {
         }
     });
 
+    // ============ KNOWLEDGE PACKS ============
+    ipcMain.handle('storage:get-knowledge-packs', async () => {
+        try {
+            return { success: true, data: storage.getKnowledgePacks() };
+        } catch (error) {
+            console.error('Error getting knowledge packs:', error);
+            return { success: false, error: error.message };
+        }
+    });
+
+    ipcMain.handle('storage:set-knowledge-packs', async (event, data) => {
+        try {
+            storage.setKnowledgePacks(data);
+            return { success: true };
+        } catch (error) {
+            console.error('Error setting knowledge packs:', error);
+            return { success: false, error: error.message };
+        }
+    });
+
     // ============ HISTORY ============
     ipcMain.handle('storage:get-all-sessions', async () => {
         try {

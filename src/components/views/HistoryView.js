@@ -255,6 +255,77 @@ export class HistoryView extends LitElement {
                 border: 1px dashed var(--border);
                 border-radius: var(--radius-sm);
             }
+
+            .notes-block {
+                border: 1px solid var(--border);
+                border-radius: var(--radius-sm);
+                background: var(--bg-elevated);
+                padding: var(--space-sm);
+                display: flex;
+                flex-direction: column;
+                gap: 6px;
+            }
+
+            .notes-header {
+                display: flex;
+                align-items: center;
+                justify-content: space-between;
+                gap: var(--space-sm);
+            }
+
+            .notes-title {
+                color: var(--text-muted);
+                font-size: var(--font-size-xs);
+                text-transform: uppercase;
+                letter-spacing: 0.4px;
+            }
+
+            .notes-body {
+                color: var(--text-primary);
+                font-size: var(--font-size-sm);
+                line-height: 1.45;
+                white-space: pre-wrap;
+                word-break: break-word;
+                user-select: text;
+                cursor: text;
+            }
+
+            .action-item {
+                display: flex;
+                align-items: flex-start;
+                gap: 8px;
+                color: var(--text-primary);
+                font-size: var(--font-size-sm);
+                line-height: 1.45;
+                user-select: text;
+                cursor: text;
+            }
+
+            .action-item::before {
+                content: '☐';
+                color: var(--text-muted);
+            }
+
+            .copy-btn {
+                border: 1px solid var(--border);
+                border-radius: var(--radius-sm);
+                background: transparent;
+                color: var(--text-secondary);
+                padding: 4px 10px;
+                font-size: var(--font-size-xs);
+                cursor: pointer;
+            }
+
+            .copy-btn:hover {
+                border-color: var(--accent);
+                color: var(--text-primary);
+            }
+
+            .status-note {
+                color: var(--text-muted);
+                font-size: var(--font-size-sm);
+                padding: var(--space-sm);
+            }
         `,
     ];
 
@@ -309,6 +380,96 @@ export class HistoryView extends LitElement {
         this.selectedSession = null;
         this.selectedSessionId = null;
         this.activeTab = 'conversation';
+    }
+
+    connectedCallback() {
+        super.connectedCallback();
+        this._handleArtifactsReady = async event => {
+            const sessionId = event.detail?.sessionId;
+            await this.loadSessions();
+            if (sessionId && sessionId === this.selectedSessionId) {
+                await this.openSession(sessionId);
+                this.activeTab = 'notes';
+                this.requestUpdate();
+            }
+        };
+        window.addEventListener('session-artifacts-ready', this._handleArtifactsReady);
+    }
+
+    disconnectedCallback() {
+        super.disconnectedCallback();
+        if (this._handleArtifactsReady) {
+            window.removeEventListener('session-artifacts-ready', this._handleArtifactsReady);
+        }
+    }
+
+    async copyToClipboard(text) {
+        try {
+            await navigator.clipboard.writeText(text || '');
+        } catch (error) {
+            console.error('Error copying to clipboard:', error);
+        }
+    }
+
+    renderNotes() {
+        const session = this.selectedSession;
+        const status = session.artifactsStatus;
+        const artifacts = session.artifacts;
+
+        if (!artifacts) {
+            if (status === 'generating') {
+                return html`<div class="status-note">Generating notes and follow-up...</div>`;
+            }
+            if (status === 'failed') {
+                return html`<div class="status-note">Could not generate notes for this session.</div>`;
+            }
+            return html`<div class="empty">No notes for this session.</div>`;
+        }
+
+        const email = artifacts.followUpEmail;
+        const emailText = email ? `Subject: ${email.subject}\n\n${email.body}` : '';
+
+        return html`
+            ${artifacts.notes
+                ? html`
+                      <div class="notes-block">
+                          <div class="notes-header">
+                              <span class="notes-title">Notes</span>
+                              <button class="copy-btn" @click=${() => this.copyToClipboard(artifacts.notes)}>Copy</button>
+                          </div>
+                          <div class="notes-body">${artifacts.notes}</div>
+                      </div>
+                  `
+                : ''}
+            ${artifacts.actionItems?.length
+                ? html`
+                      <div class="notes-block">
+                          <span class="notes-title">Action items</span>
+                          ${artifacts.actionItems.map(item => html`<div class="action-item">${item}</div>`)}
+                      </div>
+                  `
+                : ''}
+            ${artifacts.openQuestions?.length
+                ? html`
+                      <div class="notes-block">
+                          <span class="notes-title">Open questions</span>
+                          ${artifacts.openQuestions.map(item => html`<div class="action-item">${item}</div>`)}
+                      </div>
+                  `
+                : ''}
+            ${email
+                ? html`
+                      <div class="notes-block">
+                          <div class="notes-header">
+                              <span class="notes-title">Follow-up email</span>
+                              <button class="copy-btn" @click=${() => this.copyToClipboard(emailText)}>Copy</button>
+                          </div>
+                          <div class="notes-body"><strong>Subject:</strong> ${email.subject}</div>
+                          <div class="notes-body">${email.body}</div>
+                      </div>
+                  `
+                : ''}
+        `;
     }
 
     handleSearchInput(e) {
@@ -409,6 +570,10 @@ export class HistoryView extends LitElement {
             `);
         }
 
+        if (this.activeTab === 'notes') {
+            return this.renderNotes();
+        }
+
         const profile = this.selectedSession.profile;
         const prompt = this.selectedSession.customPrompt;
         if (!profile && !prompt) return html`<div class="empty">No context saved for this session.</div>`;
@@ -486,6 +651,9 @@ export class HistoryView extends LitElement {
                 </button>
                 <button class="tab-btn ${this.activeTab === 'screen' ? 'active' : ''}" @click=${() => { this.activeTab = 'screen'; }}>
                     Screen (${screenCount})
+                </button>
+                <button class="tab-btn ${this.activeTab === 'notes' ? 'active' : ''}" @click=${() => { this.activeTab = 'notes'; }}>
+                    Notes
                 </button>
                 <button class="tab-btn ${this.activeTab === 'context' ? 'active' : ''}" @click=${() => { this.activeTab = 'context'; }}>
                     Context

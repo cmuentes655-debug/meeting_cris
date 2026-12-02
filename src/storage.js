@@ -24,7 +24,7 @@ const DEFAULT_PREFERENCES = {
     customPrompt: '',
     providerMode: 'byok',
     selectedProfile: 'interview',
-    selectedLanguage: 'en-US',
+    selectedLanguage: 'es-US',
     selectedScreenshotInterval: '5',
     selectedImageQuality: 'medium',
     advancedMode: false,
@@ -37,6 +37,11 @@ const DEFAULT_PREFERENCES = {
 };
 
 const DEFAULT_KEYBINDS = null; // null means use system defaults
+
+// Documentos de contexto por sesión (currículum, oferta, tarifas, casos de éxito...).
+const DEFAULT_KNOWLEDGE_PACKS = {
+    packs: [],
+};
 
 const DEFAULT_LIMITS = {
     data: [], // Array of { date: 'YYYY-MM-DD', flash: { count }, flashLite: { count }, groq: { 'qwen3-32b': { chars, limit }, 'gpt-oss-120b': { chars, limit }, 'gpt-oss-20b': { chars, limit } }, gemini: { 'gemma-4-26b-a4b-it': { chars } } }
@@ -81,6 +86,10 @@ function getLimitsPath() {
 
 function getHistoryDir() {
     return path.join(getConfigDir(), 'history');
+}
+
+function getKnowledgePacksPath() {
+    return path.join(getConfigDir(), 'knowledge-packs.json');
 }
 
 // Helper to read JSON file safely
@@ -145,6 +154,7 @@ function resetConfigDir() {
     writeJsonFile(getConfigPath(), DEFAULT_CONFIG);
     writeJsonFile(getCredentialsPath(), DEFAULT_CREDENTIALS);
     writeJsonFile(getPreferencesPath(), DEFAULT_PREFERENCES);
+    writeJsonFile(getKnowledgePacksPath(), DEFAULT_KNOWLEDGE_PACKS);
 
     console.log('Config directory initialized with defaults');
 }
@@ -244,6 +254,19 @@ function getKeybinds() {
 
 function setKeybinds(keybinds) {
     return writeJsonFile(getKeybindsPath(), keybinds);
+}
+
+// ============ KNOWLEDGE PACKS ============
+
+function getKnowledgePacks() {
+    const saved = readJsonFile(getKnowledgePacksPath(), DEFAULT_KNOWLEDGE_PACKS);
+    const packs = Array.isArray(saved.packs) ? saved.packs : [];
+    return { packs };
+}
+
+function setKnowledgePacks(data) {
+    const packs = Array.isArray(data?.packs) ? data.packs : [];
+    return writeJsonFile(getKnowledgePacksPath(), { packs });
 }
 
 // ============ LIMITS (Rate Limiting) ============
@@ -407,9 +430,13 @@ function saveSession(sessionId, data) {
         // Profile context - set once when session starts
         profile: data.profile || existingSession?.profile || null,
         customPrompt: data.customPrompt || existingSession?.customPrompt || null,
+        knowledgePackNames: data.knowledgePackNames || existingSession?.knowledgePackNames || [],
         // Conversation data
         conversationHistory: data.conversationHistory || existingSession?.conversationHistory || [],
         screenAnalysisHistory: data.screenAnalysisHistory || existingSession?.screenAnalysisHistory || [],
+        // Artefactos generados al cerrar la sesión (notas, acciones y seguimiento)
+        artifactsStatus: data.artifactsStatus || existingSession?.artifactsStatus || null,
+        artifacts: data.artifacts || existingSession?.artifacts || null,
     };
     return writeJsonFile(sessionPath, sessionData);
 }
@@ -449,6 +476,7 @@ function getAllSessions() {
                         screenAnalysisCount: data.screenAnalysisHistory?.length || 0,
                         profile: data.profile || null,
                         customPrompt: data.customPrompt || null,
+                        artifactsStatus: data.artifactsStatus || null,
                     };
                 }
                 return null;
@@ -522,6 +550,10 @@ module.exports = {
     // Keybinds
     getKeybinds,
     setKeybinds,
+
+    // Knowledge Packs
+    getKnowledgePacks,
+    setKnowledgePacks,
 
     // Limits (Rate Limiting)
     getLimits,

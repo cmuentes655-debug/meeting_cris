@@ -3,9 +3,10 @@ const { BrowserWindow, ipcMain } = require('electron');
 const { spawn } = require('child_process');
 const { saveDebugAudio } = require('../audioUtils');
 const { getSystemPrompt } = require('./prompts');
-const { getAvailableModel, incrementLimitCount, getApiKey, getGroqApiKey, incrementCharUsage, getConfig } = require('../storage');
+const { getAvailableModel, incrementLimitCount, getApiKey, getGroqApiKey, incrementCharUsage, getConfig, getKnowledgePacks, saveSession } = require('../storage');
 const { connectCloud, sendCloudAudio, sendCloudText, sendCloudImage, closeCloud, isCloudActive, setOnTurnComplete } = require('./cloud');
 const { startTransportLog, logTransportEvent, closeTransportLog } = require('./transportLogger');
+const { EVENT_TYPES, EVENT_SOURCES, eventStore, recordEvent, shortTermContext, sessionMemory, buildContext, composeKnowledgeContext, generateSessionArtifacts } = require('../context');
 
 // Lazy-loaded to avoid circular dependency (localai.js imports from gemini.js)
 let _localai = null;
@@ -27,8 +28,16 @@ let conversationHistory = [];
 let screenAnalysisHistory = [];
 let currentProfile = null;
 let currentCustomPrompt = null;
+let currentKnowledgePackNames = [];
 let isInitializingSession = false;
 let currentSystemPrompt = null;
+
+// Fuente del evento según el provider activo y quién generó la respuesta.
+function getCurrentEventSource() {
+    if (currentProviderMode === 'cloud') return EVENT_SOURCES.CLOUD;
+    if (currentProviderMode === 'local') return EVENT_SOURCES.LOCAL;
+    return groqRequestStartedForTurn ? EVENT_SOURCES.GROQ : EVENT_SOURCES.GEMINI;
+}
 
 function formatSpeakerResults(results) {
     let text = '';
@@ -59,6 +68,102 @@ let reconnectAttempts = 0;
 const MAX_RECONNECT_ATTEMPTS = 3;
 const RECONNECT_DELAY = 2000;
 
+// Inyección periódica del contexto reciente en la sesión Gemini Live.
+const CONTEXT_INJECTION_INTERVAL = 5;
+let lastContextInjectionTurn = -1;
+
+// Contexto final para el LLM: memoria de sesión + ventana reciente + contexto actual.
+function buildContextBlock(currentContext = null) {
+    const block = buildContext({
+        sessionMemory: sessionMemory.get().summary,
+        recentEvents: shortTermContext.toText(),
+        currentContext,
+    });
+
+    if (block) {
+        logTransportEvent('context.build', {
+            chars: block.length,
+            estimatedTokens: Math.ceil(block.length / 4),
+            hasSessionMemory: Boolean(sessionMemory.get().summary),
+            hasRecentEvents: Boolean(shortTermContext.getEvents().length),
+            hasCurrentContext: Boolean(currentContext),
+        });
+    }
+    return block;
+}
+
+// Combina el texto libre del usuario con los Knowledge Packs habilitados.
+// Degrada al texto libre si la composición falla.
+function composeSessionContext(customPrompt = '') {
+    try {
+        const { packs } = getKnowledgePacks();
+        const knowledge = composeKnowledgeContext({ freeText: customPrompt, packs });
+        if (knowledge.truncated) {
+            console.warn('[Context] Knowledge packs truncated to fit the context budget');
+        }
+        return { effectivePrompt: knowledge.text || '', usedPacks: knowledge.usedPacks };
+    } catch (error) {
+        console.warn('[Context] Failed to compose knowledge packs:', error.message);
+        return { effectivePrompt: customPrompt || '', usedPacks: [] };
+    }
+}
+
+// Genera los artefactos de cierre (notas, acciones y correo) en segundo plano.
+// Nunca lanza: si falla, marca la sesión y sigue; el cierre no se bloquea.
+async function generateSessionArtifactsInBackground(sessionId, conversationSnapshot, summary) {
+    const startedAt = Date.now();
+    try {
+        const artifacts = await generateSessionArtifacts({ summary, conversationHistory: conversationSnapshot });
+        if (!artifacts) {
+            saveSession(sessionId, { artifactsStatus: 'failed' });
+            sendToRenderer('session-artifacts-failed', { sessionId });
+            return;
+        }
+        saveSession(sessionId, { artifactsStatus: 'ready', artifacts });
+        sendToRenderer('session-artifacts-ready', { sessionId, artifacts });
+        logTransportEvent('context.artifacts_ready', {
+            sessionId,
+            durationMs: Date.now() - startedAt,
+            actionItems: artifacts.actionItems.length,
+            hasFollowUpEmail: Boolean(artifacts.followUpEmail),
+        });
+    } catch (error) {
+        console.warn('[Context] Session artifacts generation failed:', error.message);
+        saveSession(sessionId, { artifactsStatus: 'failed' });
+        sendToRenderer('session-artifacts-failed', { sessionId });
+    }
+}
+
+function triggerSessionArtifacts() {
+    if (!currentSessionId || conversationHistory.length === 0) return;
+    const sessionId = currentSessionId;
+    const conversationSnapshot = conversationHistory.slice();
+    const summary = sessionMemory.get().summary;
+    saveSession(sessionId, { artifactsStatus: 'generating' });
+    sendToRenderer('session-artifacts-generating', { sessionId });
+    // Fire-and-forget: el cierre no espera a la generación.
+    generateSessionArtifactsInBackground(sessionId, conversationSnapshot, summary);
+}
+
+async function injectShortTermContext() {
+    const completedTurns = conversationHistory.length;
+    if (completedTurns < lastContextInjectionTurn + CONTEXT_INJECTION_INTERVAL) return;
+
+    const contextBlock = buildContextBlock();
+    if (!contextBlock) return;
+
+    lastContextInjectionTurn = completedTurns;
+    try {
+        await geminiSessionRef.current.sendRealtimeInput({
+            text: contextBlock + '\n\nDo not respond to this message; use it only as context for future questions.',
+        });
+        console.log('[Context] Injected session context into live session');
+        logTransportEvent('context.live_injection', { completedTurns });
+    } catch (error) {
+        console.error('Failed to inject context:', error);
+    }
+}
+
 function sendToRenderer(channel, data) {
     const windows = BrowserWindow.getAllWindows();
     if (windows.length > 0) {
@@ -79,7 +184,7 @@ function buildContextMessage() {
 }
 
 // Conversation management functions
-function initializeNewSession(profile = null, customPrompt = null) {
+function initializeNewSession(profile = null, customPrompt = null, knowledgePackNames = []) {
     currentSessionId = Date.now().toString();
     startTransportLog(currentSessionId);
     currentTranscription = '';
@@ -89,7 +194,16 @@ function initializeNewSession(profile = null, customPrompt = null) {
     groqConversationHistory = [];
     currentProfile = profile;
     currentCustomPrompt = customPrompt;
+    currentKnowledgePackNames = Array.isArray(knowledgePackNames) ? knowledgePackNames : [];
     console.log('New conversation session started:', currentSessionId, 'profile:', profile);
+
+    eventStore.clear();
+    sessionMemory.clear();
+    recordEvent(EVENT_TYPES.SYSTEM_EVENT, EVENT_SOURCES.SYSTEM, 'session_started', {
+        sessionId: currentSessionId,
+        profile: profile || null,
+        knowledgePacks: currentKnowledgePackNames,
+    });
 
     // Save initial session with profile context
     if (profile) {
@@ -97,6 +211,7 @@ function initializeNewSession(profile = null, customPrompt = null) {
             sessionId: currentSessionId,
             profile: profile,
             customPrompt: customPrompt || '',
+            knowledgePackNames: currentKnowledgePackNames,
         });
     }
 }
@@ -114,6 +229,19 @@ function saveConversationTurn(transcription, aiResponse) {
 
     conversationHistory.push(conversationTurn);
     console.log('Saved conversation turn:', conversationTurn);
+
+    recordEvent(
+        EVENT_TYPES.CONVERSATION_TURN,
+        getCurrentEventSource(),
+        `[Interviewer]: ${conversationTurn.transcription}\n[Your answer]: ${conversationTurn.ai_response}`,
+        {
+            transcription: conversationTurn.transcription,
+            aiResponse: conversationTurn.ai_response,
+        }
+    );
+
+    // Actualiza la memoria de sesión periódicamente (cada N turnos, con guardia interna).
+    sessionMemory.updateIfDue(conversationHistory.length);
 
     // Send to renderer to save in IndexedDB
     sendToRenderer('save-conversation-turn', {
@@ -137,6 +265,11 @@ function saveScreenAnalysis(prompt, response, model) {
 
     screenAnalysisHistory.push(analysisEntry);
     console.log('Saved screen analysis:', analysisEntry);
+
+    recordEvent(EVENT_TYPES.SCREEN_ANALYSIS, getCurrentEventSource(), analysisEntry.prompt, {
+        response: analysisEntry.response,
+        model: analysisEntry.model,
+    });
 
     // Send to renderer to save
     sendToRenderer('save-screen-analysis', {
@@ -303,6 +436,9 @@ async function sendToGroq(transcription) {
     }
 
     try {
+        const contextBlock = buildContextBlock(transcription);
+        const systemContent = (currentSystemPrompt || 'You are a helpful assistant.') + (contextBlock ? `\n\n${contextBlock}` : '');
+
         const response = await fetch('https://api.groq.com/openai/v1/chat/completions', {
             method: 'POST',
             headers: {
@@ -311,7 +447,7 @@ async function sendToGroq(transcription) {
             },
             body: JSON.stringify({
                 model: modelToUse,
-                messages: [{ role: 'system', content: currentSystemPrompt || 'You are a helpful assistant.' }, ...groqConversationHistory],
+                messages: [{ role: 'system', content: systemContent }, ...groqConversationHistory],
                 stream: true,
                 temperature: 0.7,
                 max_completion_tokens: GROQ_MAX_COMPLETION_TOKENS,
@@ -433,6 +569,9 @@ async function sendImageToGroq(base64Data, prompt) {
     });
 
     try {
+        const contextBlock = buildContextBlock(prompt);
+        const systemContent = (currentSystemPrompt || 'You are a helpful assistant.') + (contextBlock ? `\n\n${contextBlock}` : '');
+
         const response = await fetch('https://api.groq.com/openai/v1/chat/completions', {
             method: 'POST',
             headers: {
@@ -442,7 +581,7 @@ async function sendImageToGroq(base64Data, prompt) {
             body: JSON.stringify({
                 model,
                 messages: [
-                    { role: 'system', content: currentSystemPrompt || 'You are a helpful assistant.' },
+                    { role: 'system', content: systemContent },
                     {
                         role: 'user',
                         content: [
@@ -574,7 +713,8 @@ async function sendToGemma(transcription) {
             parts: [{ text: msg.content }],
         }));
 
-        const systemPrompt = currentSystemPrompt || 'You are a helpful assistant.';
+        const contextBlock = buildContextBlock(transcription);
+        const systemPrompt = (currentSystemPrompt || 'You are a helpful assistant.') + (contextBlock ? `\n\n${contextBlock}` : '');
         const messagesWithSystem = [
             { role: 'user', parts: [{ text: systemPrompt }] },
             { role: 'model', parts: [{ text: 'Understood. I will follow these instructions.' }] },
@@ -653,12 +793,13 @@ async function initializeGeminiSession(apiKey, customPrompt = '', profile = 'int
     const enabledTools = await getEnabledTools();
     const googleSearchEnabled = enabledTools.some(tool => tool.googleSearch);
 
-    const systemPrompt = getSystemPrompt(profile, customPrompt, googleSearchEnabled);
+    const knowledge = composeSessionContext(customPrompt);
+    const systemPrompt = getSystemPrompt(profile, knowledge.effectivePrompt, googleSearchEnabled);
     currentSystemPrompt = systemPrompt; // Store for Groq
 
     // Initialize new conversation session only on first connect
     if (!isReconnect) {
-        initializeNewSession(profile, customPrompt);
+        initializeNewSession(profile, customPrompt, knowledge.usedPacks);
     }
 
     try {
@@ -708,6 +849,7 @@ async function initializeGeminiSession(apiKey, customPrompt = '', profile = 'int
                         messageBuffer = '';
                         groqRequestStartedForTurn = false;
                         sendToRenderer('update-status', 'Listening...');
+                        injectShortTermContext();
                     }
                 },
                 onerror: function (e) {
@@ -1210,6 +1352,8 @@ function setupGeminiIpcHandlers(geminiSessionRef) {
             return { success: false, error: 'Invalid text message' };
         }
 
+        recordEvent(EVENT_TYPES.USER_MESSAGE, EVENT_SOURCES.USER, text.trim());
+
         if (currentProviderMode === 'cloud') {
             try {
                 console.log('Sending text to cloud:', text);
@@ -1278,6 +1422,10 @@ function setupGeminiIpcHandlers(geminiSessionRef) {
 
     ipcMain.handle('close-session', async event => {
         try {
+            recordEvent(EVENT_TYPES.SYSTEM_EVENT, EVENT_SOURCES.SYSTEM, 'session_ended', {
+                sessionId: currentSessionId,
+            });
+            triggerSessionArtifacts();
             stopMacOSAudioCapture();
 
             if (currentProviderMode === 'cloud') {
@@ -1354,6 +1502,7 @@ module.exports = {
     initializeNewSession,
     saveConversationTurn,
     getCurrentSessionData,
+    composeSessionContext,
     killExistingSystemAudioDump,
     startMacOSAudioCapture,
     convertStereoToMono,

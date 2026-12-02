@@ -7,6 +7,7 @@ import { AssistantView } from '../views/AssistantView.js';
 import { OnboardingView } from '../views/OnboardingView.js';
 import { AICustomizeView } from '../views/AICustomizeView.js';
 import { FeedbackView } from '../views/FeedbackView.js';
+import { KnowledgeView } from '../views/KnowledgeView.js';
 
 export class CheatingDaddyApp extends LitElement {
     static styles = css`
@@ -398,7 +399,7 @@ export class CheatingDaddyApp extends LitElement {
         this.isRecording = false;
         this.sessionActive = false;
         this.selectedProfile = 'interview';
-        this.selectedLanguage = 'en-US';
+        this.selectedLanguage = 'es-US';
         this.selectedScreenshotInterval = '5';
         this.selectedImageQuality = 'medium';
         this.layoutMode = 'normal';
@@ -449,7 +450,7 @@ export class CheatingDaddyApp extends LitElement {
 
             this.currentView = config.onboarded ? 'main' : 'onboarding';
             this.selectedProfile = prefs.selectedProfile || 'interview';
-            this.selectedLanguage = prefs.selectedLanguage || 'en-US';
+            this.selectedLanguage = prefs.selectedLanguage || 'es-US';
             this.selectedScreenshotInterval = prefs.selectedScreenshotInterval || '5';
             this.selectedImageQuality = prefs.selectedImageQuality || 'medium';
             this.layoutMode = config.layout || 'normal';
@@ -766,6 +767,9 @@ export class CheatingDaddyApp extends LitElement {
                     ></ai-customize-view>
                 `;
 
+            case 'knowledge':
+                return html`<knowledge-view></knowledge-view>`;
+
             case 'customize':
                 return html`
                     <customize-view
@@ -839,6 +843,16 @@ export class CheatingDaddyApp extends LitElement {
                         stroke-width="2"
                         d="M13 3v7h6l-8 11v-7H5z"
                     />
+                </svg>`,
+            },
+            {
+                id: 'knowledge',
+                label: 'Knowledge',
+                icon: html`<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 24 24">
+                    <g fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" stroke-width="2">
+                        <path d="M4 19.5A2.5 2.5 0 0 1 6.5 17H20" />
+                        <path d="M6.5 2H20v20H6.5A2.5 2.5 0 0 1 4 19.5v-15A2.5 2.5 0 0 1 6.5 2z" />
+                    </g>
                 </svg>`,
             },
             {
