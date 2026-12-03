@@ -102,7 +102,8 @@ function setupStorageIpcHandlers() {
 
     ipcMain.handle('storage:get-api-key', async () => {
         try {
-            return { success: true, data: storage.getApiKey() };
+            // Devuelve todas las claves: la UI las muestra y la sesión elige la activa.
+            return { success: true, data: storage.getRawApiKey() };
         } catch (error) {
             console.error('Error getting API key:', error);
             return { success: false, error: error.message };

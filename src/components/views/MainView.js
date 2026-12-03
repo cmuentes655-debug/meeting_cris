@@ -1168,10 +1168,10 @@ export class MainView extends LitElement {
                 </summary>
                 <div class="config-content">
                     <div class="form-group">
-                        <label class="form-label">Gemini API Key</label>
+                        <label class="form-label">Gemini API Keys</label>
                         <input
                             type="password"
-                            placeholder="Required"
+                            placeholder="Una o varias claves separadas por coma"
                             .value=${this._geminiKey}
                             @input=${e => this._saveGeminiKey(e.target.value)}
                             class=${this._keyError ? 'error' : ''}

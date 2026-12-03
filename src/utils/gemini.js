@@ -3,10 +3,11 @@ const { BrowserWindow, ipcMain } = require('electron');
 const { spawn } = require('child_process');
 const { saveDebugAudio } = require('../audioUtils');
 const { getSystemPrompt } = require('./prompts');
-const { getAvailableModel, incrementLimitCount, getApiKey, getGroqApiKey, incrementCharUsage, getConfig, getKnowledgePacks, saveSession } = require('../storage');
+const { getAvailableModel, incrementLimitCount, getApiKey, getApiKeys, rotateApiKey, getGroqApiKey, incrementCharUsage, getConfig, getKnowledgePacks, saveSession } = require('../storage');
 const { connectCloud, sendCloudAudio, sendCloudText, sendCloudImage, closeCloud, isCloudActive, setOnTurnComplete } = require('./cloud');
 const { startTransportLog, logTransportEvent, closeTransportLog } = require('./transportLogger');
 const { EVENT_TYPES, EVENT_SOURCES, eventStore, recordEvent, shortTermContext, sessionMemory, buildContext, composeKnowledgeContext, generateSessionArtifacts } = require('../context');
+const { createMeetingSession } = require('../meeting/meetingSession');
 
 // Lazy-loaded to avoid circular dependency (localai.js imports from gemini.js)
 let _localai = null;
@@ -65,12 +66,109 @@ const GROQ_EMPTY_RESPONSE_MESSAGE =
 let isUserClosing = false;
 let sessionParams = null;
 let reconnectAttempts = 0;
-const MAX_RECONNECT_ATTEMPTS = 3;
+// Con varias claves se insiste mas: cada intento fallido rota a la siguiente.
+function getMaxReconnectAttempts() {
+    return Math.max(3, getApiKeys().length * 2);
+}
 const RECONNECT_DELAY = 2000;
 
 // Inyección periódica del contexto reciente en la sesión Gemini Live.
 const CONTEXT_INJECTION_INTERVAL = 5;
 let lastContextInjectionTurn = -1;
+
+// Reanudación de sesión: Gemini Live corta la conexión periódicamente (avisa con
+// goAway). Con el handle se abre una conexión nueva que conserva el contexto.
+let resumeHandle = null;
+let sessionTokenCounter = 0;
+let activeSessionToken = 0;
+let isSwappingSession = false;
+let activeClosedDuringSwap = false;
+
+// Modo reunión: solo transcribe; el modelo no responde y la transcripción va a disco.
+const MEETING_PROFILE = 'meeting';
+let meetingSession = null;
+let meetingHeader = '';
+
+function isMeetingMode() {
+    return currentProfile === MEETING_PROFILE;
+}
+
+function isQuotaOrKeyError(reason) {
+    return /quota|exhausted|rate limit|429|api key|permission|billing/i.test(reason || '');
+}
+
+function startMeetingSession() {
+    try {
+        meetingSession = createMeetingSession({
+            outputDir: getConfig().meetingOutputDir,
+            onLiveUpdate: view => sendToRenderer('update-response', `${meetingHeader}\n\n${view}`),
+        });
+        const paths = meetingSession.start({ title: 'Reunión' });
+        meetingHeader = `Transcribiendo en \`${paths.transcriptPath}\``;
+        sendToRenderer('new-response', meetingHeader);
+    } catch (error) {
+        console.error('[Meeting] Failed to start transcript:', error.message);
+        meetingSession = null;
+        sendToRenderer('update-status', 'Error: no se pudo crear el archivo de transcripción');
+    }
+}
+
+async function stopMeetingSession() {
+    if (!meetingSession) return;
+    const session = meetingSession;
+    meetingSession = null;
+    try {
+        const paths = await session.stop();
+        if (paths) sendToRenderer('update-response', `Reunión cerrada. Transcripción y resumen en \`${paths.dir}\``);
+    } catch (error) {
+        console.error('[Meeting] Failed to close transcript:', error.message);
+    }
+}
+
+function noteInMeeting(text) {
+    if (meetingSession) meetingSession.note(text);
+}
+
+function handleSessionLifecycleMessage(message) {
+    const update = message.sessionResumptionUpdate;
+    if (update?.resumable && update.newHandle) {
+        resumeHandle = update.newHandle;
+    }
+    if (message.goAway) {
+        logTransportEvent('gemini.live.go_away', { timeLeft: message.goAway.timeLeft });
+        swapSession();
+    }
+}
+
+// Abre la conexión nueva antes de cerrar la vieja para no perder audio.
+async function swapSession() {
+    if (isSwappingSession || !sessionParams || !global.geminiSessionRef) return;
+    isSwappingSession = true;
+    activeClosedDuringSwap = false;
+    const oldSession = global.geminiSessionRef.current;
+    let session = null;
+    try {
+        session = await initializeGeminiSession(sessionParams.apiKey, sessionParams.customPrompt, sessionParams.profile, sessionParams.language, true);
+        if (session) {
+            global.geminiSessionRef.current = session;
+            console.log('[Gemini] Live session renewed before goAway');
+            try {
+                oldSession?.close();
+            } catch (closeError) {
+                console.warn('[Gemini] Failed to close previous session:', closeError.message);
+            }
+        }
+    } catch (error) {
+        console.error('[Gemini] Session swap failed:', error);
+    } finally {
+        isSwappingSession = false;
+    }
+    // La conexión vieja se cerró mientras se abría la nueva y la nueva falló:
+    // sin esto nadie reintentaría y la transcripción se detendría en silencio.
+    if (!session && activeClosedDuringSwap && sessionParams) {
+        attemptReconnect();
+    }
+}
 
 // Contexto final para el LLM: memoria de sesión + ventana reciente + contexto actual.
 function buildContextBlock(currentContext = null) {
@@ -783,14 +881,15 @@ async function initializeGeminiSession(apiKey, customPrompt = '', profile = 'int
         reconnectAttempts = 0;
     }
 
+    // apiKey puede traer varias claves; la sesión usa siempre la activa del almacén.
     const client = new GoogleGenAI({
         vertexai: false,
-        apiKey: apiKey,
+        apiKey: getApiKey() || apiKey,
         httpOptions: { apiVersion: 'v1alpha' },
     });
 
-    // Get enabled tools first to determine Google Search status
-    const enabledTools = await getEnabledTools();
+    // En modo reunión el modelo no responde: no necesita herramientas.
+    const enabledTools = profile === MEETING_PROFILE ? [] : await getEnabledTools();
     const googleSearchEnabled = enabledTools.some(tool => tool.googleSearch);
 
     const knowledge = composeSessionContext(customPrompt);
@@ -799,8 +898,13 @@ async function initializeGeminiSession(apiKey, customPrompt = '', profile = 'int
 
     // Initialize new conversation session only on first connect
     if (!isReconnect) {
+        resumeHandle = null;
         initializeNewSession(profile, customPrompt, knowledge.usedPacks);
+        if (isMeetingMode()) startMeetingSession();
     }
+
+    // Identifica esta conexión: los eventos de una conexión ya reemplazada se ignoran.
+    const sessionToken = ++sessionTokenCounter;
 
     try {
         const session = await client.live.connect({
@@ -811,8 +915,17 @@ async function initializeGeminiSession(apiKey, customPrompt = '', profile = 'int
                     sendToRenderer('update-status', 'Live session connected');
                 },
                 onmessage: function (message) {
-                    console.log('----------------', message);
                     logTransportEvent('gemini.live.message', message);
+                    handleSessionLifecycleMessage(message);
+
+                    // En modo reunión solo interesa la transcripción de entrada.
+                    if (isMeetingMode()) {
+                        if (meetingSession && message.serverContent?.inputTranscription) {
+                            meetingSession.ingestTranscription(message.serverContent.inputTranscription);
+                        }
+                        return;
+                    }
+                    console.log('----------------', message);
 
                     // Handle input transcription (what was spoken)
                     if (message.serverContent?.inputTranscription?.results) {
@@ -865,6 +978,16 @@ async function initializeGeminiSession(apiKey, customPrompt = '', profile = 'int
                         reason: e.reason,
                     });
 
+                    // Cierre de una conexión ya reemplazada (goAway): no es una caída.
+                    if (sessionToken !== activeSessionToken) {
+                        return;
+                    }
+                    // La activa se cerró durante el relevo: swapSession decide si reintentar.
+                    if (isSwappingSession) {
+                        activeClosedDuringSwap = true;
+                        return;
+                    }
+
                     // Don't reconnect if user intentionally closed
                     if (isUserClosing) {
                         isUserClosing = false;
@@ -873,8 +996,14 @@ async function initializeGeminiSession(apiKey, customPrompt = '', profile = 'int
                         return;
                     }
 
+                    // Cuota agotada o clave inválida: reconecta con la siguiente clave.
+                    if (isQuotaOrKeyError(e.reason) && rotateApiKey()) {
+                        resumeHandle = null;
+                        noteInMeeting('Cuota o clave agotada, cambiando a la siguiente clave de Gemini');
+                    }
+
                     // Attempt reconnection
-                    if (sessionParams && reconnectAttempts < MAX_RECONNECT_ATTEMPTS) {
+                    if (sessionParams && reconnectAttempts < getMaxReconnectAttempts()) {
                         attemptReconnect();
                     } else {
                         closeTransportLog();
@@ -894,6 +1023,7 @@ async function initializeGeminiSession(apiKey, customPrompt = '', profile = 'int
                     maxSpeakerCount: 2,
                 },
                 contextWindowCompression: { slidingWindow: {} },
+                sessionResumption: resumeHandle ? { handle: resumeHandle } : {},
                 speechConfig: { languageCode: language },
                 systemInstruction: {
                     parts: [{ text: systemPrompt }],
@@ -901,6 +1031,7 @@ async function initializeGeminiSession(apiKey, customPrompt = '', profile = 'int
             },
         });
 
+        activeSessionToken = sessionToken;
         isInitializingSession = false;
         if (!isReconnect) {
             sendToRenderer('session-initializing', false);
@@ -918,14 +1049,16 @@ async function initializeGeminiSession(apiKey, customPrompt = '', profile = 'int
 
 async function attemptReconnect() {
     reconnectAttempts++;
-    console.log(`Reconnection attempt ${reconnectAttempts}/${MAX_RECONNECT_ATTEMPTS}`);
+    console.log(`Reconnection attempt ${reconnectAttempts}/${getMaxReconnectAttempts()}`);
 
     // Clear stale buffers
     messageBuffer = '';
     currentTranscription = '';
     // Don't reset groqConversationHistory to preserve context across reconnects
 
-    sendToRenderer('update-status', `Reconnecting... (${reconnectAttempts}/${MAX_RECONNECT_ATTEMPTS})`);
+    // Deja constancia del corte en la transcripción para saber dónde puede faltar texto.
+    noteInMeeting(`Conexión perdida, reconectando (intento ${reconnectAttempts}/${getMaxReconnectAttempts()})`);
+    sendToRenderer('update-status', `Reconnecting... (${reconnectAttempts}/${getMaxReconnectAttempts()})`);
 
     // Wait before attempting
     await new Promise(resolve => setTimeout(resolve, RECONNECT_DELAY));
@@ -955,6 +1088,7 @@ async function attemptReconnect() {
             }
 
             // Don't reset reconnectAttempts here - let it reset on next fresh session
+            noteInMeeting('Reconectado');
             sendToRenderer('update-status', 'Reconnected! Listening...');
             console.log('Session reconnected successfully');
             return true;
@@ -963,13 +1097,19 @@ async function attemptReconnect() {
         console.error(`Reconnection attempt ${reconnectAttempts} failed:`, error);
     }
 
+    // Un handle caducado haría fallar todos los intentos: el siguiente arranca sin él.
+    // Y si la clave es la que falla, el siguiente intento usa otra.
+    resumeHandle = null;
+    rotateApiKey();
+
     // If we still have attempts left, try again
-    if (reconnectAttempts < MAX_RECONNECT_ATTEMPTS) {
+    if (reconnectAttempts < getMaxReconnectAttempts()) {
         return attemptReconnect();
     }
 
     // Max attempts reached - notify frontend
     console.log('Max reconnection attempts reached');
+    noteInMeeting('No se pudo reconectar: la transcripción se detuvo aquí');
     sendToRenderer('reconnect-failed', {
         message: 'Tried 3 times to reconnect. Must be upstream/network issues. Try restarting or download updated app from site.',
     });
@@ -1216,7 +1356,12 @@ function setupGeminiIpcHandlers(geminiSessionRef) {
 
     ipcMain.handle('initialize-gemini', async (event, apiKey, customPrompt, profile = 'interview', language = 'en-US') => {
         currentProviderMode = 'byok';
-        const session = await initializeGeminiSession(apiKey, customPrompt, profile, language);
+        let session = await initializeGeminiSession(apiKey, customPrompt, profile, language);
+        // Si la clave activa falla al arrancar, prueba las demás sin abrir otra sesión de reunión.
+        for (let attempt = 1; !session && attempt < getApiKeys().length; attempt++) {
+            rotateApiKey();
+            session = await initializeGeminiSession(apiKey, customPrompt, profile, language, true);
+        }
         if (session) {
             geminiSessionRef.current = session;
             return true;
@@ -1425,6 +1570,8 @@ function setupGeminiIpcHandlers(geminiSessionRef) {
             recordEvent(EVENT_TYPES.SYSTEM_EVENT, EVENT_SOURCES.SYSTEM, 'session_ended', {
                 sessionId: currentSessionId,
             });
+            // Sin await: el resumen final se escribe en segundo plano y no bloquea el cierre.
+            stopMeetingSession();
             triggerSessionArtifacts();
             stopMacOSAudioCapture();
 

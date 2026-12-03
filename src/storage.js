@@ -13,6 +13,8 @@ const DEFAULT_CONFIG = {
     groqModel: 'qwen/qwen3.6-27b',
     groqImageModel: 'qwen/qwen3.6-27b',
     disableGroqThinking: true,
+    // Carpeta donde se escriben transcript.md y resumen.md; vacía = Documentos\meeting_cris\reuniones.
+    meetingOutputDir: '',
 };
 
 const DEFAULT_CREDENTIALS = {
@@ -52,12 +54,13 @@ function getConfigDir() {
     const platform = os.platform();
     let configDir;
 
+    // Directorio propio para no compartir claves ni preferencias con la app de entrevistas.
     if (platform === 'win32') {
-        configDir = path.join(os.homedir(), 'AppData', 'Roaming', 'cheating-daddy-config');
+        configDir = path.join(os.homedir(), 'AppData', 'Roaming', 'meeting-cris-config');
     } else if (platform === 'darwin') {
-        configDir = path.join(os.homedir(), 'Library', 'Application Support', 'cheating-daddy-config');
+        configDir = path.join(os.homedir(), 'Library', 'Application Support', 'meeting-cris-config');
     } else {
-        configDir = path.join(os.homedir(), '.config', 'cheating-daddy-config');
+        configDir = path.join(os.homedir(), '.config', 'meeting-cris-config');
     }
 
     return configDir;
@@ -203,8 +206,38 @@ function setCredentials(credentials) {
     return writeJsonFile(getCredentialsPath(), updated);
 }
 
-function getApiKey() {
+// El campo de clave de Gemini admite varias claves separadas por comas, espacios o
+// saltos de línea. Se usa una a la vez y se rota cuando una falla o agota su cuota.
+let activeApiKeyIndex = 0;
+
+function parseApiKeys(raw) {
+    return (raw || '')
+        .split(/[\s,;]+/)
+        .map(key => key.trim())
+        .filter(Boolean);
+}
+
+// Texto tal como lo escribió el usuario (todas las claves), para mostrarlo en la UI.
+function getRawApiKey() {
     return getCredentials().apiKey || '';
+}
+
+function getApiKeys() {
+    return parseApiKeys(getRawApiKey());
+}
+
+function getApiKey() {
+    const keys = getApiKeys();
+    if (keys.length === 0) return '';
+    return keys[activeApiKeyIndex % keys.length];
+}
+
+function rotateApiKey() {
+    const keys = getApiKeys();
+    if (keys.length < 2) return false;
+    activeApiKeyIndex = (activeApiKeyIndex + 1) % keys.length;
+    console.log(`[Storage] Rotated to Gemini API key ${activeApiKeyIndex + 1}/${keys.length}`);
+    return true;
 }
 
 function setApiKey(apiKey) {
@@ -538,6 +571,10 @@ module.exports = {
     getCredentials,
     setCredentials,
     getApiKey,
+    getApiKeys,
+    getRawApiKey,
+    parseApiKeys,
+    rotateApiKey,
     setApiKey,
     getGroqApiKey,
     setGroqApiKey,

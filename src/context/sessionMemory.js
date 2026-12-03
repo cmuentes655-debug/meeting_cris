@@ -3,25 +3,30 @@ const { formatEvent } = require('./shortTermContext');
 const { logTransportEvent } = require('../utils/transportLogger');
 const { runSummarizer } = require('../utils/llmText');
 
-// Resumen inicial tras 5 turnos; luego cada 5 turnos con un mínimo de 30 s entre generaciones.
-const DEFAULT_MIN_TURNS_BETWEEN_UPDATES = 5;
-const DEFAULT_MIN_INTERVAL_MS = 30000;
-const SUMMARY_MAX_TOKENS = 1024;
+// En reuniones llegan segmentos de transcripción cada pocos segundos: se resume cada
+// 8 segmentos con un mínimo de 60 s entre generaciones para cuidar la cuota gratuita.
+const DEFAULT_MIN_TURNS_BETWEEN_UPDATES = 8;
+const DEFAULT_MIN_INTERVAL_MS = 60000;
+const SUMMARY_MAX_TOKENS = 2048;
 
-const SUMMARY_PROMPT = `You are a session memory summarizer for an assistant that helps during interviews, meetings or calls.
-Given the previous summary and the new session events, produce an updated structured summary.
+const SUMMARY_PROMPT = `You are the live note-taker of a team planning meeting (business development: sales and marketing, with the Research area present).
+Given the previous summary and the new transcript segments, produce an updated structured summary in markdown.
 
 Use this structure:
-- Candidate: key facts about the person (skills, experience, tools, role)
-- Topics discussed: short list of topics covered
-- Previous claims: claims or statements the person made
-- Important context: anything notable (limitations, constraints, preferences)
+## Temas tratados
+## Decisiones
+## Compromisos (quién, qué, cuándo)
+## Preguntas abiertas
+## Menciones o preguntas para Investigación / desarrollo
+## Cifras, fechas y nombres mencionados
 
 Rules:
 - Keep ALL important facts from the previous summary. Do not lose information.
-- Add new facts found in the new events.
-- Keep it concise and factual. No fluff.
-- Write the summary in the same language as the conversation.
+- Add new facts found in the new segments. Update items that changed.
+- The transcript comes from speech recognition: ignore filler words and fix obvious recognition errors only when the meaning is clear.
+- Speaker labels (Hablante N) are automatic and may be wrong; do not invent real names.
+- Keep it concise and factual. Do not invent anything that is not in the transcript.
+- Write the summary in Spanish.
 
 Previous summary:
 %PREVIOUS%
@@ -57,14 +62,15 @@ function createSessionMemory(options = {}) {
     let lastUpdateTurnCount = -minTurns;
     let isUpdating = false;
 
-    async function update() {
+    // force ignora el intervalo mínimo (resumen final al cerrar la reunión).
+    async function update({ force = false } = {}) {
         if (isUpdating) return false;
         isUpdating = true;
         const startTime = Date.now();
         try {
             const events = eventStore.getAll().filter(event => event.timestamp > lastProcessedTimestamp);
             if (events.length === 0) return false;
-            if (lastUpdated && Date.now() - lastUpdated < minIntervalMs) return false;
+            if (!force && lastUpdated && Date.now() - lastUpdated < minIntervalMs) return false;
 
             const prompt = buildSummaryPrompt(summary, serializeEvents(events));
             const newSummary = await runSummarizer(prompt, { maxTokens: SUMMARY_MAX_TOKENS });
@@ -91,11 +97,12 @@ function createSessionMemory(options = {}) {
         }
     }
 
+    // Devuelve una promesa que resuelve true si el resumen cambió.
     function updateIfDue(completedTurns) {
-        if (completedTurns - lastUpdateTurnCount < minTurns) return;
-        if (lastUpdated && Date.now() - lastUpdated < minIntervalMs) return;
+        if (completedTurns - lastUpdateTurnCount < minTurns) return Promise.resolve(false);
+        if (lastUpdated && Date.now() - lastUpdated < minIntervalMs) return Promise.resolve(false);
         lastUpdateTurnCount = completedTurns;
-        update();
+        return update();
     }
 
     function get() {

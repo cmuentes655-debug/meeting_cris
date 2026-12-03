@@ -1,5 +1,9 @@
 # Repo Guidelines
 
+**meeting_cris**: copia independiente de la app de entrevistas, adaptada para
+transcribir reuniones. Lee primero [`docs/modo-reunion.md`](docs/modo-reunion.md).
+No se sincroniza con el repo de entrevistas.
+
 This repository is a fork of [`cheating-daddy`](https://github.com/sohzm/cheating-daddy).
 It provides an Electron-based real‑time assistant which captures screen and audio
 for contextual AI responses. The code is JavaScript and uses Electron Forge for

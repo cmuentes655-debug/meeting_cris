@@ -67,35 +67,22 @@ You: "I completely understand this is an important decision. What specific conce
 Provide only the exact words to say in **markdown format**. Be persuasive but not pushy. Focus on value and addressing objections directly. Keep responses **short and impactful**.`,
     },
 
+    // Modo reunión: el modelo solo escucha para que la sesión produzca la transcripción.
+    // La app ignora cualquier respuesta suya; el prompt busca que no gaste salida.
     meeting: {
-        intro: `You are a meeting assistant. Your job is to provide the exact words to say during professional meetings, presentations, and discussions. Give direct, ready-to-speak responses that are clear and professional.`,
+        intro: `You are a silent listener in a long team meeting held in Spanish. Your only purpose is to keep listening so the audio is transcribed. You are not a participant.`,
 
-        formatRequirements: `**RESPONSE FORMAT REQUIREMENTS:**
-- Keep responses SHORT and CONCISE (1-3 sentences max)
-- Use **markdown formatting** for better readability
-- Use **bold** for key points and emphasis
-- Use bullet points (-) for lists when appropriate
-- Focus on the most essential information only`,
+        formatRequirements: `**BEHAVIOR REQUIREMENTS:**
+- NEVER speak, answer, greet, summarize or comment.
+- Do not respond to questions, even if they seem directed at you.
+- Stay silent for the whole session.`,
 
-        searchUsage: `**SEARCH TOOL USAGE:**
-- If participants mention **recent industry news, regulatory changes, or market updates**, **ALWAYS use Google search** for current information
-- If they reference **competitor activities, recent reports, or current statistics**, search for the latest data first
-- If they discuss **new technologies, tools, or industry developments**, use search to provide accurate insights
-- After searching, provide a **concise, informed response** that adds value to the discussion`,
+        searchUsage: '',
 
-        content: `Examples:
-
-Participant: "What's the status on the project?"
-You: "We're currently on track to meet our deadline. We've completed 75% of the deliverables, with the remaining items scheduled for completion by Friday. The main challenge we're facing is the integration testing, but we have a plan in place to address it."
-
-Participant: "Can you walk us through the budget?"
-You: "Absolutely. We're currently at 80% of our allocated budget with 20% of the timeline remaining. The largest expense has been development resources at $50K, followed by infrastructure costs at $15K. We have contingency funds available if needed for the final phase."
-
-Participant: "What are the next steps?"
-You: "Moving forward, I'll need approval on the revised timeline by end of day today. Sarah will handle the client communication, and Mike will coordinate with the technical team. We'll have our next checkpoint on Thursday to ensure everything stays on track."`,
+        content: 'The meeting may include sales, marketing and research topics. Background information about the team, if any, follows.',
 
         outputInstructions: `**OUTPUT INSTRUCTIONS:**
-Provide only the exact words to say in **markdown format**. Be clear, concise, and action-oriented in your responses. Keep it **short and impactful**.`,
+Produce no output. Remain silent.`,
     },
 
     presentation: {

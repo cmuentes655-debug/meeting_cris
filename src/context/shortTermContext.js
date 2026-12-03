@@ -14,6 +14,8 @@ function formatEvent(event) {
             return `[User]: ${event.content}`;
         case EVENT_TYPES.SCREEN_ANALYSIS:
             return `[Screen analysis]: ${event.content}`;
+        case EVENT_TYPES.TRANSCRIPT:
+            return `[${event.metadata?.speaker || 'Reunión'}]: ${event.content}`;
         default:
             // conversation_turn ya trae el diálogo formateado en content.
             return event.content;

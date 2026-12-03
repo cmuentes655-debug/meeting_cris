@@ -3,6 +3,8 @@ const { randomUUID } = require('crypto');
 // Tipos de eventos que la aplicación ya produce, normalizados.
 const EVENT_TYPES = {
     CONVERSATION_TURN: 'conversation_turn',
+    // Segmento de transcripción de una reunión (sin respuesta del asistente).
+    TRANSCRIPT: 'transcript',
     USER_MESSAGE: 'user_message',
     SCREEN_ANALYSIS: 'screen_analysis',
     SYSTEM_EVENT: 'system_event',
