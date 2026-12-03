@@ -1565,13 +1565,15 @@ function setupGeminiIpcHandlers(geminiSessionRef) {
         }
     });
 
-    ipcMain.handle('close-session', async event => {
+    ipcMain.handle('close-session', async (event, options = {}) => {
         try {
             recordEvent(EVENT_TYPES.SYSTEM_EVENT, EVENT_SOURCES.SYSTEM, 'session_ended', {
                 sessionId: currentSessionId,
             });
-            // Sin await: el resumen final se escribe en segundo plano y no bloquea el cierre.
-            stopMeetingSession();
+            // Normalmente el resumen final se escribe en segundo plano; al salir de la app
+            // (waitForMeeting) se espera para que el proceso no termine antes de guardarlo.
+            const meetingClosing = stopMeetingSession();
+            if (options?.waitForMeeting) await meetingClosing;
             triggerSessionArtifacts();
             stopMacOSAudioCapture();
 

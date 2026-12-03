@@ -293,6 +293,10 @@ export class CheatingDaddyApp extends LitElement {
             height: 14px;
         }
 
+        .live-bar-close:hover {
+            color: var(--danger, #e5484d);
+        }
+
         .live-bar-center {
             position: absolute;
             left: 50%;
@@ -578,6 +582,19 @@ export class CheatingDaddyApp extends LitElement {
                 await ipcRenderer.invoke('quit-application');
             }
         }
+    }
+
+    // Cierra todo desde la sesión en vivo: espera a que se guarde el resumen final
+    // de la reunión antes de salir, para no perderlo.
+    async handleQuit() {
+        if (!window.require) return;
+        const { ipcRenderer } = window.require('electron');
+        if (this.currentView === 'assistant') {
+            cheatingDaddy.stopCapture();
+            this.setStatus('Guardando resumen...');
+            await ipcRenderer.invoke('close-session', { waitForMeeting: true });
+        }
+        await ipcRenderer.invoke('quit-application');
     }
 
     async _handleMinimize() {
@@ -975,6 +992,13 @@ export class CheatingDaddyApp extends LitElement {
                     <span class="live-bar-text">${this.getElapsedTime()}</span>
                     ${this._isClickThrough ? html`<span class="live-bar-text">[click through]</span>` : ''}
                     <span class="live-bar-text clickable" @click=${() => this.handleHideToggle()}>[hide]</span>
+                    <button class="live-bar-back live-bar-close" @click=${() => this.handleQuit()} title="Cerrar y salir">
+                        <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 20 20" fill="currentColor">
+                            <path
+                                d="M6.28 5.22a.75.75 0 0 0-1.06 1.06L8.94 10l-3.72 3.72a.75.75 0 1 0 1.06 1.06L10 11.06l3.72 3.72a.75.75 0 1 0 1.06-1.06L11.06 10l3.72-3.72a.75.75 0 0 0-1.06-1.06L10 8.94 6.28 5.22Z"
+                            />
+                        </svg>
+                    </button>
                 </div>
             </div>
         `;
